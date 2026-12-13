@@ -213,7 +213,7 @@ public sealed class RenameCriteria
     public bool SelectionEnabled { get; set; } = true;
     public string Filter { get; set; } = "";
     public bool FilterMatchCase { get; set; }
-    public bool IncludeFolders { get; set; }
+    public bool IncludeFolders { get; set; } = true;
     public bool IncludeFiles { get; set; } = true;
     public bool IncludeHidden { get; set; }
     public bool IncludeSubfolders { get; set; }

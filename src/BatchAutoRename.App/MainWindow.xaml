@@ -103,10 +103,11 @@
         <Border DockPanel.Dock="Top" Background="White" BorderBrush="#D5DADF" BorderThickness="0,0,0,1" Padding="8,6">
             <DockPanel>
                 <Button x:Name="RenameButton" DockPanel.Dock="Right" Content="Rename" MinWidth="96" Margin="8,0,0,0" Padding="12,4" Click="RenameFiles" Background="#124A6E" Foreground="White" FontWeight="SemiBold"/>
+                <Button DockPanel.Dock="Right" Content="Reset" MinWidth="72" Margin="8,0,0,0" Padding="10,4" Click="ResetCriteria" ToolTip="Reset every group to its default"/>
                 <Button DockPanel.Dock="Right" Content="Undo" MinWidth="72" Margin="8,0,0,0" Padding="10,4" Click="UndoRename"/>
                 <Button DockPanel.Dock="Right" Content="Refresh" MinWidth="72" Margin="8,0,0,0" Padding="10,4" Click="RefreshList"/>
                 <Button DockPanel.Dock="Right" Content="Browse..." MinWidth="72" Margin="8,0,0,0" Padding="10,4" Click="BrowseFolder"/>
-                <TextBox x:Name="FolderPath" MinHeight="26" VerticalContentAlignment="Center" KeyDown="FolderPathKeyDown" LostFocus="FolderPathLostFocus"/>
+                <TextBox x:Name="FolderPath" MinHeight="26" VerticalContentAlignment="Center" AllowDrop="True" ToolTip="Type a folder, or drop a folder here" KeyDown="FolderPathKeyDown" LostFocus="FolderPathLostFocus" PreviewDragOver="FolderPathDragOver" PreviewDrop="FolderPathDrop"/>
             </DockPanel>
         </Border>
         <Grid>
@@ -123,11 +124,27 @@
                 </TreeView.ItemTemplate>
             </TreeView>
             <GridSplitter x:Name="TreeSplitter" Grid.Column="1" Width="6" HorizontalAlignment="Center" VerticalAlignment="Stretch"/>
-            <DockPanel Grid.Column="2" Margin="0,8,8,8">
-                <ContentControl x:Name="CriteriaHost" DockPanel.Dock="Top"/>
-                <ListView x:Name="FileList" Margin="0,8,0,0" SelectionMode="Extended"
+            <Grid x:Name="ListHost" Grid.Column="2" Margin="0,8,8,8" SizeChanged="ListHostSized">
+                <Grid.RowDefinitions>
+                    <RowDefinition x:Name="CriteriaRow" Height="340"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition x:Name="ListRow" Height="*"/>
+                </Grid.RowDefinitions>
+                <ContentControl x:Name="CriteriaHost" Grid.Row="0"/>
+                <Thumb x:Name="ListSplitter" Grid.Row="1" Height="8" Cursor="SizeNS" HorizontalAlignment="Stretch" VerticalAlignment="Center" DragDelta="ListSplitDelta" ToolTip="Drag to resize the file list">
+                    <Thumb.Template>
+                        <ControlTemplate TargetType="Thumb">
+                            <Border Background="#E6EAEE" BorderBrush="#D5DADF" BorderThickness="0,1" Height="8">
+                                <Rectangle Width="36" Height="2" Fill="#9AA3AD" HorizontalAlignment="Center" VerticalAlignment="Center" RadiusX="1" RadiusY="1"/>
+                            </Border>
+                        </ControlTemplate>
+                    </Thumb.Template>
+                </Thumb>
+                <ListView x:Name="FileList" Grid.Row="2" Margin="0,2,0,0" SelectionMode="Extended"
                           AllowDrop="True" Drop="FileDropped" DragOver="FileDragOver"
-                          PreviewMouseLeftButtonDown="FilePress" MouseMove="FileDrag">
+                          PreviewMouseLeftButtonDown="FilePress" PreviewMouseMove="FileDrag"
+                          PreviewMouseLeftButtonUp="FileRelease" LostMouseCapture="FileRelease"
+                          MouseDoubleClick="FileOpen">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -159,7 +176,7 @@
                         </GridView>
                     </ListView.View>
                 </ListView>
-            </DockPanel>
+            </Grid>
         </Grid>
     </DockPanel>
 </Window>

@@ -208,12 +208,14 @@ internal static class Program
         criteria.ReverseOrder = true;
         var reversed = Names([Entry(directory, "a.txt"), Entry(directory, "b.txt")], criteria, directory);
         Check("reverse numbers", reversed[0] == "2-a.txt" && reversed[1] == "1-b.txt");
-        Check("unselected skips number", Names([Entry(directory, "a.txt"), Entry(directory, "b.txt")], C(c =>
+        var unselected = Names([Entry(directory, "a.txt"), Entry(directory, "b.txt")], C(c =>
         {
+            c.Prefix = "n_";
             c.NumberMode = NumberPlacement.Prefix;
             c.NumberSeparator = "-";
             c.ReverseOrder = false;
-        }), directory, [false, true])[1] == "1-b.txt");
+        }), directory, [false, true]);
+        Check("unselected skips number", unselected[0] == "a.txt" && unselected[1] == "1-n_b.txt");
     }
 
     private static void DatesAndFolders()
@@ -314,10 +316,27 @@ internal static class Program
         var path = Path.Combine(Path.GetTempPath(), "bar-criteria-" + Guid.NewGuid().ToString("N") + ".bru");
         var settings = new UserSettings { Criteria = round, Display = DisplaySettings.CreateDefault() };
         settings.Display.LogicalSorting = false;
+        settings.Display.CriteriaHeight = 280;
         settings.Save(path);
         var loaded = UserSettings.Load(path);
         File.Delete(path);
-        Check("settings roundtrip", loaded.Criteria.Prefix == "A" && loaded.Criteria.CaseMode == CaseMode.Lower && !loaded.Display.LogicalSorting);
+        Check("settings roundtrip", loaded.Criteria.Prefix == "A" && loaded.Criteria.CaseMode == CaseMode.Lower && !loaded.Display.LogicalSorting && Math.Abs(loaded.Display.CriteriaHeight - 280) < 0.01);
+        Check("folders default", RenameCriteria.CreateDefault().IncludeFolders);
+
+        var legacy = Path.Combine(Path.GetTempPath(), "bar-legacy-" + Guid.NewGuid().ToString("N") + ".ini");
+        File.WriteAllText(legacy, "[Selections]\r\nFolders=0\r\nFiles=1\r\n");
+        var migrated = UserSettings.Load(legacy);
+        File.Delete(legacy);
+        Check("folders migrate", migrated.Criteria.IncludeFolders && migrated.Criteria.IncludeFiles);
+
+        var choicePath = Path.Combine(Path.GetTempPath(), "bar-folders-" + Guid.NewGuid().ToString("N") + ".ini");
+        var choice = new UserSettings { Criteria = RenameCriteria.CreateDefault(), Display = DisplaySettings.CreateDefault() };
+        choice.Criteria.IncludeFolders = false;
+        choice.Display.CriteriaRevision = 2;
+        choice.Save(choicePath);
+        var kept = UserSettings.Load(choicePath);
+        File.Delete(choicePath);
+        Check("folders choice kept", !kept.Criteria.IncludeFolders);
     }
 
     private static void Media()

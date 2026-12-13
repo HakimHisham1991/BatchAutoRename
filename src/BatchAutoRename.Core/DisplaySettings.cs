@@ -34,8 +34,10 @@ public sealed class DisplaySettings
     public double WindowTop { get; set; } = double.NaN;
     public double WindowWidth { get; set; } = 1180;
     public double WindowHeight { get; set; } = 820;
+    public double CriteriaHeight { get; set; } = 340;
     public bool WindowMaximized { get; set; }
     public string LastFolder { get; set; } = "";
+    public int CriteriaRevision { get; set; } = 2;
 
     public static DisplaySettings CreateDefault() => new();
 

@@ -1,4 +1,4 @@
-**Current version:** 1.0.1
+**Current version:** 1.0.9
 
 # BatchAutoRename
 
@@ -30,7 +30,7 @@ Character translations run before those rules. A rename-pair list can replace a 
 
 Start `release\BatchAutoRename.exe`. Settings are stored in `BatchAutoRename.ini` beside that file.
 
-- Pass a folder path to open it.
+- A normal start leaves the address bar and the file list empty. Pass a folder path to open that folder.
 - Pass `/RESET` to delete the settings file and start from the default rules.
 - Sample rule files are in `Samples` beside the program. Load one from File, Load favourite.
 

@@ -113,7 +113,6 @@ public sealed class CriteriaPanel : UserControl
             Content = wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            MaxHeight = 340,
         };
         Build(wrap);
         LoadControls();
@@ -122,6 +121,49 @@ public sealed class CriteriaPanel : UserControl
     }
 
     public event EventHandler? CriteriaChanged;
+
+    public double GroupBandHeight()
+    {
+        if (Content is not ScrollViewer scroll || scroll.Content is not Panel panel || panel.Children.Count == 0)
+        {
+            return 0;
+        }
+
+        FrameworkElement? first = null;
+        foreach (var child in panel.Children)
+        {
+            if (child is FrameworkElement element && element.ActualHeight > 0)
+            {
+                first = element;
+                break;
+            }
+        }
+
+        if (first is null)
+        {
+            return 0;
+        }
+
+        var top = first.TranslatePoint(new Point(0, 0), panel).Y;
+        var band = 0.0;
+        foreach (var child in panel.Children)
+        {
+            if (child is not FrameworkElement element || element.ActualHeight <= 0)
+            {
+                continue;
+            }
+
+            var y = element.TranslatePoint(new Point(0, 0), panel).Y;
+            if (Math.Abs(y - top) > 1)
+            {
+                continue;
+            }
+
+            band = Math.Max(band, element.ActualHeight + element.Margin.Top + element.Margin.Bottom);
+        }
+
+        return band;
+    }
 
     public void Bind(RenameCriteria criteria)
     {

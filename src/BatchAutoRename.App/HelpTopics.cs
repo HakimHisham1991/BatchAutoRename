@@ -64,7 +64,7 @@ public static class HelpTopics
             """),
         ("10  Numbering",
             """
-            Numbers are applied only to selected rows, in the order they appear in the list. Drag a row to change that order, or reverse the numbering direction from Options.
+            Numbers are applied only to selected rows, in the order they appear in the list. Drag a rectangle across the rows to select them. Hold Alt and drag a row to change that order, or reverse the numbering direction from Options.
 
             Prefix, suffix, or insert at a 1-based position. Start, increment, and pad control the counter. Pad writes leading zeros. The separator sits between the number and the name.
 
@@ -80,7 +80,7 @@ public static class HelpTopics
             """
             The filter decides which names appear. Separate masks with ; or |. A mask that contains * or ? matches a name. Any other text matches when it appears anywhere in the name. Match case applies to that search.
 
-            Folders, files, hidden items, and minimum or maximum name and path lengths narrow the list further. Subfolders reads directories below the one you opened. Hidden items are skipped on the read, not only hidden in the list, so change that box and the folder is read again.
+            Folders is on by default, so folders appear with the files. Files, hidden items, and minimum or maximum name and path lengths narrow the list further. Subfolders reads directories below the one you opened. Hidden items are skipped on the read, not only hidden in the list, so change that box and the folder is read again.
 
             Switching the group off shows every item that was read.
             """),
@@ -102,11 +102,11 @@ public static class HelpTopics
             """),
         ("Actions",
             """
-            Rename writes the preview. You can turn the confirmation and the last-chance warning on or off. Undo puts the last batch back. Save undo script writes a batch file of REN and MOVE commands. Copies are undone by deleting the copy. Overwritten files are kept under UndoBackup beside the program when logging a backup was possible.
+            Rename writes the preview for the selected rows only. Rows that are not selected keep their current name and are left alone. You can turn the confirmation and the last-chance warning on or off. Undo asks for confirmation, then puts the last batch back. Save undo script writes a batch file of REN and MOVE commands. Copies are undone by deleting the copy. Overwritten files are kept under UndoBackup beside the program when logging a backup was possible.
 
             Change attributes sets or clears Read-only, Archive, System, and Hidden. Change timestamps can use the current time, another stamp on the file, a taken date, a fixed date, or a day/hour/minute/second offset. Created is written before modified.
 
-            Select all, deselect, invert, and select names from the clipboard work on the list. Jump finds the next name that contains the text. Random sort shuffles the list. Drag a row when you want numbering to follow a custom order.
+            Select all, deselect, invert, and select names from the clipboard work on the list. Double-click a folder to open it here; the address bar changes with it. Double-click a file to open it in the program Windows uses for that type. Drag a rectangle across the rows to select every row it crosses. Hold Ctrl to add that rectangle to the current selection. Drag the bar above the list to give the list more or less room. It stops when one and a half group rows remain, and when the list is down to five rows. Jump finds the next name that contains the text. Random sort shuffles the list. Hold Alt and drag a row when you want numbering to follow a custom order.
             """),
         ("Favourites and the command line",
             """
@@ -114,14 +114,14 @@ public static class HelpTopics
 
             Auto-save on exit updates the last favourite you saved. Store pathnames controls whether the new-location path is written into that file.
 
-            Pass a folder path to open it at startup. /RESET deletes BatchAutoRename.ini and starts from the default rules.
+            Pass a folder path to open it at startup. A normal start leaves the address bar and the file list empty. /RESET deletes BatchAutoRename.ini and starts from the default rules.
             """),
     ];
 
     public static IReadOnlyList<string> Tips { get; } =
     [
         "The new name is shown before anything is renamed. Invalid names stay in red and are skipped.",
-        "Numbering follows the list order and only the rows you select. Drag a row to change who is number 1.",
+        "Drag a rectangle across the file list to select those rows. Numbering follows that selection, in list order.",
         "Turn a group off when you want to keep its text but ignore it for this run.",
         "A favourite stores rules. It does not rename anything until you press Rename.",
         "Use Copy, not move, when the new location should receive a copy and the originals should stay.",

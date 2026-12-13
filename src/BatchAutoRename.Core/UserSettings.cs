@@ -55,8 +55,16 @@ public sealed class UserSettings
         display.WindowTop = Double(sections, "Window Top");
         display.WindowWidth = Double(sections, "Window Width", 1180);
         display.WindowHeight = Double(sections, "Window Height", 820);
+        display.CriteriaHeight = Double(sections, "Criteria Height", 340);
         display.WindowMaximized = Flag(sections, "Window Maximized");
         display.LastFolder = IniDocument.Get(sections, "Preferences", "Last Folder", "");
+        display.CriteriaRevision = Number(sections, "Criteria Revision");
+        if (display.CriteriaRevision < 2)
+        {
+            settings.Criteria.IncludeFolders = true;
+            display.CriteriaRevision = 2;
+        }
+
         return settings;
     }
 
@@ -98,8 +106,10 @@ public sealed class UserSettings
             ("Window Top", display.WindowTop.ToString(CultureInfo.InvariantCulture)),
             ("Window Width", display.WindowWidth.ToString(CultureInfo.InvariantCulture)),
             ("Window Height", display.WindowHeight.ToString(CultureInfo.InvariantCulture)),
+            ("Criteria Height", display.CriteriaHeight.ToString(CultureInfo.InvariantCulture)),
             ("Window Maximized", Bit(display.WindowMaximized)),
             ("Last Folder", display.LastFolder),
+            ("Criteria Revision", display.CriteriaRevision.ToString(CultureInfo.InvariantCulture)),
         }));
         IniDocument.Write(path, sections);
     }

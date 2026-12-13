@@ -16,7 +16,9 @@ public static class RenameEngine
         for (var i = 0; i < items.Count; i++)
         {
             var isSelected = selected is null || (i < selected.Count && selected[i]);
-            previews.Add(BuildOne(items[i], isSelected, numbers[i], criteria, scanRoot, pairs));
+            previews.Add(isSelected
+                ? BuildOne(items[i], true, numbers[i], criteria, scanRoot, pairs)
+                : Unchanged(items[i]));
         }
 
         ResolveCollisions(previews, criteria);
@@ -87,6 +89,20 @@ public static class RenameEngine
 
         nextNumber = counter;
         return numbers;
+    }
+
+    private static RenamePreview Unchanged(FileEntry entry)
+    {
+        return new RenamePreview
+        {
+            Entry = entry,
+            Selected = false,
+            NewFileName = entry.FileName,
+            DestinationDirectory = entry.DirectoryPath,
+            Status = RenameStatus.Unchanged,
+            Message = "",
+            DebugText = "Not selected.",
+        };
     }
 
     private static RenamePreview BuildOne(

@@ -2,6 +2,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -30,10 +32,22 @@ public partial class MainWindow : Window
     private bool _suspend;
     private bool _manualOrder;
     private bool _ready;
+    private readonly DispatcherTimer _marqueeTimer;
     private Point _press;
+    private Point _marqueeContentStart;
+    private Point _marqueePointer;
+    private bool _pressInRows;
+    private bool _marqueeActive;
+    private bool _marqueeAdd;
+    private int _marqueeFirst = -1;
+    private int _marqueeLast = -1;
+    private HashSet<FileRow> _marqueeBase = [];
+    private MarqueeAdorner? _marqueeAdorner;
+    private ScrollViewer? _fileScroll;
     private FileRow? _dragRow;
     private PictureWindow? _picture;
     private bool _closing;
+    private double _criteriaHeight = 340;
 
     public MainWindow(string? startupFolder)
     {
@@ -49,6 +63,8 @@ public partial class MainWindow : Window
             _previewTimer.Stop();
             RebuildPreview();
         };
+        _marqueeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+        _marqueeTimer.Tick += (_, _) => ScrollMarquee();
         _panel.CriteriaChanged += (_, _) => OnCriteriaChanged();
         FileList.SelectionChanged += (_, _) =>
         {
@@ -76,12 +92,15 @@ public partial class MainWindow : Window
         display.WindowTop = bounds.Top;
         display.WindowWidth = bounds.Width;
         display.WindowHeight = bounds.Height;
+        display.CriteriaHeight = _criteriaHeight;
+        display.LastFolder = "";
         _closing = true;
         if (display.AutoSaveFavouriteOnExit && !string.IsNullOrWhiteSpace(display.FavouritePath))
         {
             WriteFavourite(display.FavouritePath);
         }
 
+        _settings.Criteria = RenameCriteria.CreateDefault();
         _settings.Save(UserSettings.SettingsPath);
         base.OnClosing(e);
     }
@@ -182,6 +201,11 @@ public partial class MainWindow : Window
 
         Width = Math.Max(MinWidth, display.WindowWidth);
         Height = Math.Max(MinHeight, display.WindowHeight);
+        if (display.CriteriaHeight > 0)
+        {
+            _criteriaHeight = display.CriteriaHeight;
+            CriteriaRow.Height = new GridLength(_criteriaHeight);
+        }
         if (display.WindowMaximized)
         {
             WindowState = WindowState.Maximized;
@@ -197,20 +221,18 @@ public partial class MainWindow : Window
         ApplyChrome();
         BuildTree();
         _ready = true;
-        var start = _startupFolder;
-        if (string.IsNullOrWhiteSpace(start) || !Directory.Exists(start))
+        if (!string.IsNullOrWhiteSpace(_startupFolder) && Directory.Exists(_startupFolder))
         {
-            start = Directory.Exists(display.LastFolder)
-                ? display.LastFolder
-                : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            OpenFolder(_startupFolder);
         }
-
-        if (!Directory.Exists(start))
+        else
         {
-            start = UserSettings.ExeDirectory;
+            FolderPath.Text = "";
+            _folder = "";
+            _catalog.Clear();
+            _rows.Clear();
+            StatusText.Text = "Open a folder to begin.";
         }
-
-        OpenFolder(start);
         if (display.ShowTipsOnStartup && HelpTopics.Tips.Count > 0)
         {
             var tips = new TipWindow(display.TipIndex, true) { Owner = this };
@@ -225,6 +247,8 @@ public partial class MainWindow : Window
             PictureMenu.IsChecked = true;
             TogglePicture(PictureMenu, new RoutedEventArgs());
         }
+
+        Dispatcher.BeginInvoke(ApplyListSplit, DispatcherPriority.Loaded);
     }
 
     private void OnCriteriaChanged()
@@ -343,6 +367,7 @@ public partial class MainWindow : Window
 
         _suspend = false;
         SchedulePreview();
+        Dispatcher.BeginInvoke(ApplyListSplit, DispatcherPriority.Loaded);
     }
 
     private void SchedulePreview()
@@ -518,6 +543,13 @@ public partial class MainWindow : Window
             return;
         }
 
+        var count = _undo.Count;
+        var prompt = "Undo the last rename of " + count.ToString(CultureInfo.InvariantCulture) + " item" + (count == 1 ? "" : "s") + "?";
+        if (MessageBox.Show(this, prompt, "Undo", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
         var result = RenameApply.Undo(_undo);
         _undo = [];
         var summary = "Restored " + result.Renamed.ToString(CultureInfo.InvariantCulture) + ", failed " + result.Failed.ToString(CultureInfo.InvariantCulture) + ".";
@@ -584,6 +616,55 @@ public partial class MainWindow : Window
         {
             OpenFolder(path);
         }
+    }
+
+    private void FolderPathDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = FolderFromDrop(e.Data) is null ? DragDropEffects.None : DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private void FolderPathDrop(object sender, DragEventArgs e)
+    {
+        var folder = FolderFromDrop(e.Data);
+        if (folder is not null)
+        {
+            OpenFolder(folder);
+        }
+
+        e.Handled = true;
+    }
+
+    private static string? FolderFromDrop(IDataObject data)
+    {
+        if (!data.GetDataPresent(DataFormats.FileDrop))
+        {
+            return null;
+        }
+
+        if (data.GetData(DataFormats.FileDrop) is not string[] paths)
+        {
+            return null;
+        }
+
+        foreach (var path in paths)
+        {
+            if (Directory.Exists(path))
+            {
+                return path;
+            }
+
+            if (File.Exists(path))
+            {
+                var directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(directory) && Directory.Exists(directory))
+                {
+                    return directory;
+                }
+            }
+        }
+
+        return null;
     }
 
     private void LoadFavourite(object sender, RoutedEventArgs e)
@@ -973,6 +1054,80 @@ public partial class MainWindow : Window
         var dialog = new ZoomWindow(FileList.FontSize) { Owner = this };
         dialog.ShowDialog();
         FileList.FontSize = dialog.FontSizeValue;
+        Dispatcher.BeginInvoke(ApplyListSplit, DispatcherPriority.Loaded);
+    }
+
+    private void ListHostSized(object sender, SizeChangedEventArgs e) => ApplyListSplit();
+
+    private void ListSplitDelta(object sender, DragDeltaEventArgs e)
+    {
+        var current = CriteriaRow.Height.IsAbsolute ? CriteriaRow.Height.Value : CriteriaRow.ActualHeight;
+        _criteriaHeight = Math.Clamp(current + e.VerticalChange, CriteriaRow.MinHeight, CriteriaRow.MaxHeight);
+        CriteriaRow.Height = new GridLength(_criteriaHeight);
+    }
+
+    private void ApplyListSplit()
+    {
+        if (ListHost.ActualHeight <= 0)
+        {
+            return;
+        }
+
+        var band = _panel.GroupBandHeight();
+        if (band <= 0)
+        {
+            return;
+        }
+
+        var criteriaMin = band * 1.5;
+        var listMin = ListFloor();
+        var splitter = ListSplitter.ActualHeight > 0 ? ListSplitter.ActualHeight : 8;
+        var room = ListHost.ActualHeight - splitter;
+        if (room <= 0)
+        {
+            return;
+        }
+
+        if (criteriaMin + listMin > room)
+        {
+            criteriaMin = Math.Max(band, room - listMin);
+            if (criteriaMin + listMin > room)
+            {
+                listMin = Math.Max(0, room - criteriaMin);
+            }
+        }
+
+        CriteriaRow.MinHeight = criteriaMin;
+        ListRow.MinHeight = listMin;
+        var criteriaMax = Math.Max(criteriaMin, room - listMin);
+        CriteriaRow.MaxHeight = criteriaMax;
+        var height = Math.Clamp(_criteriaHeight, criteriaMin, criteriaMax);
+        if (!CriteriaRow.Height.IsAbsolute || Math.Abs(CriteriaRow.Height.Value - height) > 0.5)
+        {
+            CriteriaRow.Height = new GridLength(height);
+        }
+    }
+
+    private double ListFloor()
+    {
+        var header = FindDescendant<GridViewHeaderRowPresenter>(FileList)?.ActualHeight ?? 0;
+        if (header < 8)
+        {
+            header = 28;
+        }
+
+        var item = 0.0;
+        if (_rows.Count > 0)
+        {
+            item = (FileList.ItemContainerGenerator.ContainerFromIndex(0) as ListViewItem)?.ActualHeight ?? 0;
+        }
+
+        if (item < 8)
+        {
+            item = Math.Max(18, FileList.FontSize + 8);
+        }
+
+        return header + item * 5 + FileList.Margin.Top + FileList.Margin.Bottom + 2;
     }
 
     private void OpenLog(object sender, RoutedEventArgs e)
@@ -1180,27 +1335,295 @@ public partial class MainWindow : Window
 
     private static int Rank(FileRow row) => row.Status == RenameStatus.Unchanged ? 1 : 0;
 
+    private void FileOpen(object sender, MouseButtonEventArgs e)
+    {
+        var row = RowFrom(e.OriginalSource as DependencyObject);
+        if (row is null)
+        {
+            return;
+        }
+
+        if (row.Entry.IsDirectory)
+        {
+            OpenFolder(row.Entry.FullPath);
+            e.Handled = true;
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(row.Entry.FullPath) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
+        {
+            MessageBox.Show(this, ex.Message, "Open", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        e.Handled = true;
+    }
+
     private void FilePress(object sender, MouseButtonEventArgs e)
     {
         _press = e.GetPosition(null);
         _dragRow = RowFrom(e.OriginalSource as DependencyObject);
+        _pressInRows = IsInFileRows(e.OriginalSource as DependencyObject);
+        _marqueeActive = false;
+        _marqueeFirst = -1;
+        _marqueeLast = -1;
+        _marqueeAdd = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        _marqueeBase = _marqueeAdd
+            ? FileList.SelectedItems.Cast<FileRow>().ToHashSet()
+            : [];
+        var scroll = FileScroll();
+        if (!_pressInRows || scroll is null)
+        {
+            return;
+        }
+
+        var point = e.GetPosition(scroll);
+        _marqueePointer = point;
+        _marqueeContentStart = new Point(point.X + scroll.HorizontalOffset, point.Y + scroll.VerticalOffset);
     }
 
     private void FileDrag(object sender, MouseEventArgs e)
     {
-        if (e.LeftButton != MouseButtonState.Pressed || _dragRow is null)
+        if (e.LeftButton != MouseButtonState.Pressed || !_pressInRows)
         {
             return;
         }
 
         var point = e.GetPosition(null);
-        if (Math.Abs(point.X - _press.X) < 8 && Math.Abs(point.Y - _press.Y) < 8)
+        if (!_marqueeActive && Math.Abs(point.X - _press.X) < 5 && Math.Abs(point.Y - _press.Y) < 5)
         {
             return;
         }
 
-        DragDrop.DoDragDrop(FileList, _dragRow, DragDropEffects.Move);
-        _dragRow = null;
+        if (!_marqueeActive && Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) && _dragRow is not null)
+        {
+            _pressInRows = false;
+            DragDrop.DoDragDrop(FileList, _dragRow, DragDropEffects.Move);
+            _dragRow = null;
+            return;
+        }
+
+        var scroll = FileScroll();
+        if (scroll is null)
+        {
+            return;
+        }
+
+        if (!_marqueeActive)
+        {
+            _marqueeActive = true;
+            var layer = AdornerLayer.GetAdornerLayer(FileList);
+            if (layer is not null)
+            {
+                _marqueeAdorner = new MarqueeAdorner(FileList);
+                layer.Add(_marqueeAdorner);
+            }
+
+            FileList.CaptureMouse();
+            _marqueeTimer.Start();
+        }
+
+        _marqueePointer = e.GetPosition(scroll);
+        UpdateMarquee(scroll);
+        e.Handled = true;
+    }
+
+    private void FileRelease(object sender, RoutedEventArgs e)
+    {
+        if (!_marqueeActive)
+        {
+            return;
+        }
+
+        _marqueeActive = false;
+        _pressInRows = false;
+        _marqueeTimer.Stop();
+        if (FileList.IsMouseCaptured)
+        {
+            FileList.ReleaseMouseCapture();
+        }
+
+        if (_marqueeAdorner is not null)
+        {
+            AdornerLayer.GetAdornerLayer(FileList)?.Remove(_marqueeAdorner);
+            _marqueeAdorner = null;
+        }
+
+        SchedulePreview();
+        UpdatePicture();
+    }
+
+    private void ScrollMarquee()
+    {
+        var scroll = FileScroll();
+        if (scroll is null || !_marqueeActive)
+        {
+            return;
+        }
+
+        var delta = 0d;
+        if (_marqueePointer.Y < 24)
+        {
+            delta = -Math.Max(12, 24 - _marqueePointer.Y);
+        }
+        else if (_marqueePointer.Y > scroll.ViewportHeight - 24)
+        {
+            delta = Math.Max(12, _marqueePointer.Y - (scroll.ViewportHeight - 24));
+        }
+
+        if (Math.Abs(delta) < 1)
+        {
+            return;
+        }
+
+        scroll.ScrollToVerticalOffset(Math.Clamp(scroll.VerticalOffset + delta, 0, scroll.ScrollableHeight));
+        UpdateMarquee(scroll);
+    }
+
+    private void UpdateMarquee(ScrollViewer scroll)
+    {
+        var current = new Point(
+            _marqueePointer.X + scroll.HorizontalOffset,
+            _marqueePointer.Y + scroll.VerticalOffset);
+        var x0 = Math.Min(_marqueeContentStart.X, current.X);
+        var y0 = Math.Min(_marqueeContentStart.Y, current.Y);
+        var x1 = Math.Max(_marqueeContentStart.X, current.X);
+        var y1 = Math.Max(_marqueeContentStart.Y, current.Y);
+        var origin = scroll.TranslatePoint(new Point(0, 0), FileList);
+        var visual = new Rect(
+            origin.X + x0 - scroll.HorizontalOffset,
+            origin.Y + y0 - scroll.VerticalOffset,
+            Math.Max(1, x1 - x0),
+            Math.Max(1, y1 - y0));
+        visual.Intersect(new Rect(0, 0, FileList.ActualWidth, FileList.ActualHeight));
+        _marqueeAdorner?.SetRect(visual);
+        ApplyMarqueeSelection(scroll, x0, x1, y0, y1);
+    }
+
+    private void ApplyMarqueeSelection(ScrollViewer scroll, double x0, double x1, double y0, double y1)
+    {
+        if (_rows.Count == 0 || !TryGetRowMetrics(scroll, out var rowOrigin, out var rowHeight))
+        {
+            return;
+        }
+
+        var rowRight = Math.Max(scroll.ExtentWidth, scroll.ViewportWidth);
+        if (x1 < 0 || x0 > rowRight)
+        {
+            return;
+        }
+
+        var first = (int)Math.Floor((y0 - rowOrigin) / rowHeight);
+        var last = (int)Math.Ceiling((y1 - rowOrigin) / rowHeight) - 1;
+        if (first > last)
+        {
+            (first, last) = (last, first);
+        }
+
+        first = Math.Clamp(first, 0, _rows.Count - 1);
+        last = Math.Clamp(last, 0, _rows.Count - 1);
+        if (first == _marqueeFirst && last == _marqueeLast)
+        {
+            return;
+        }
+
+        _marqueeFirst = first;
+        _marqueeLast = last;
+        var chosen = _marqueeAdd ? new HashSet<FileRow>(_marqueeBase) : [];
+        for (var i = first; i <= last; i++)
+        {
+            chosen.Add(_rows[i]);
+        }
+
+        _suspend = true;
+        FileList.SelectedItems.Clear();
+        foreach (var row in chosen)
+        {
+            FileList.SelectedItems.Add(row);
+        }
+
+        _suspend = false;
+    }
+
+    private bool TryGetRowMetrics(ScrollViewer scroll, out double origin, out double height)
+    {
+        origin = 0;
+        height = 0;
+        var panel = FindDescendant<VirtualizingStackPanel>(scroll);
+        if (panel is null)
+        {
+            return false;
+        }
+
+        foreach (var child in panel.Children)
+        {
+            if (child is not ListViewItem item || item.DataContext is not FileRow row || item.ActualHeight <= 0)
+            {
+                continue;
+            }
+
+            var index = _rows.IndexOf(row);
+            if (index < 0)
+            {
+                continue;
+            }
+
+            var top = item.TranslatePoint(new Point(0, 0), scroll).Y + scroll.VerticalOffset;
+            height = item.ActualHeight;
+            origin = top - index * height;
+            return true;
+        }
+
+        return false;
+    }
+
+    private ScrollViewer? FileScroll()
+    {
+        return _fileScroll ??= FindDescendant<ScrollViewer>(FileList);
+    }
+
+    private bool IsInFileRows(DependencyObject? source)
+    {
+        while (source is not null)
+        {
+            if (source is GridViewColumnHeader or GridViewHeaderRowPresenter or ScrollBar or Thumb)
+            {
+                return false;
+            }
+
+            if (ReferenceEquals(source, FileList))
+            {
+                return true;
+            }
+
+            source = VisualTreeHelper.GetParent(source);
+        }
+
+        return false;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject parent) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(parent);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match)
+            {
+                return match;
+            }
+
+            var nested = FindDescendant<T>(child);
+            if (nested is not null)
+            {
+                return nested;
+            }
+        }
+
+        return null;
     }
 
     private void FileDragOver(object sender, DragEventArgs e)
@@ -1347,5 +1770,47 @@ public partial class MainWindow : Window
         var brush = new SolidColorBrush(DialogChrome.FromColorRef(colorRef));
         brush.Freeze();
         return brush;
+    }
+
+    private sealed class MarqueeAdorner : Adorner
+    {
+        private static readonly Brush Fill = Freeze(new SolidColorBrush(Color.FromArgb(70, 18, 74, 110)));
+        private static readonly Pen Edge = FreezePen(new Pen(new SolidColorBrush(Color.FromRgb(18, 74, 110)), 1));
+        private Rect _rect;
+
+        public MarqueeAdorner(UIElement adorned)
+            : base(adorned)
+        {
+            IsHitTestVisible = false;
+        }
+
+        public void SetRect(Rect rect)
+        {
+            _rect = rect;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext context)
+        {
+            if (_rect.Width < 1 || _rect.Height < 1)
+            {
+                return;
+            }
+
+            context.DrawRectangle(Fill, Edge, _rect);
+        }
+
+        private static Brush Freeze(Brush brush)
+        {
+            brush.Freeze();
+            return brush;
+        }
+
+        private static Pen FreezePen(Pen pen)
+        {
+            pen.Brush.Freeze();
+            pen.Freeze();
+            return pen;
+        }
     }
 }
