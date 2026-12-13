@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>BatchAutoRename</RootNamespace>
     <AssemblyName>BatchAutoRename.Tests</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
