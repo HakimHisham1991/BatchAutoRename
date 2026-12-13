@@ -1,0 +1,1351 @@
+﻿using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace BatchAutoRename;
+
+public partial class MainWindow : Window
+{
+    private readonly UserSettings _settings;
+    private readonly CriteriaPanel _panel;
+    private readonly ObservableCollection<FileRow> _rows = [];
+    private readonly ObservableCollection<FolderNode> _roots = [];
+    private readonly DispatcherTimer _previewTimer;
+    private readonly string? _startupFolder;
+    private List<FileEntry> _catalog = [];
+    private List<RenamePair> _pairs = [];
+    private List<RenameApply.Step> _undo = [];
+    private CancellationTokenSource? _scanCts;
+    private int _scanGeneration;
+    private int _previewGeneration;
+    private int _nextNumber = 1;
+    private string _folder = "";
+    private string _scanKey = "";
+    private string _filterKey = "";
+    private string _jump = "";
+    private bool _suspend;
+    private bool _manualOrder;
+    private bool _ready;
+    private Point _press;
+    private FileRow? _dragRow;
+    private PictureWindow? _picture;
+    private bool _closing;
+
+    public MainWindow(string? startupFolder)
+    {
+        _startupFolder = startupFolder;
+        InitializeComponent();
+        _settings = UserSettings.Load(UserSettings.SettingsPath);
+        _panel = new CriteriaPanel(_settings.Criteria);
+        CriteriaHost.Content = _panel;
+        FileList.ItemsSource = _rows;
+        _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(130) };
+        _previewTimer.Tick += (_, _) =>
+        {
+            _previewTimer.Stop();
+            RebuildPreview();
+        };
+        _panel.CriteriaChanged += (_, _) => OnCriteriaChanged();
+        FileList.SelectionChanged += (_, _) =>
+        {
+            if (_suspend)
+            {
+                return;
+            }
+
+            SchedulePreview();
+            UpdatePicture();
+        };
+        FileList.AddHandler(GridViewColumnHeader.ClickEvent, new RoutedEventHandler(SortByColumn));
+        FolderTree.AddHandler(TreeViewItem.ExpandedEvent, new RoutedEventHandler(TreeExpanded));
+        Loaded += OnLoaded;
+    }
+
+    public ObservableCollection<FileRow> Rows => _rows;
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        var display = _settings.Display;
+        display.WindowMaximized = WindowState == WindowState.Maximized;
+        var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+        display.WindowLeft = bounds.Left;
+        display.WindowTop = bounds.Top;
+        display.WindowWidth = bounds.Width;
+        display.WindowHeight = bounds.Height;
+        _closing = true;
+        if (display.AutoSaveFavouriteOnExit && !string.IsNullOrWhiteSpace(display.FavouritePath))
+        {
+            WriteFavourite(display.FavouritePath);
+        }
+
+        _settings.Save(UserSettings.SettingsPath);
+        base.OnClosing(e);
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        if (e.Handled || Keyboard.FocusedElement is TextBox or ComboBox)
+        {
+            return;
+        }
+
+        var control = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        if (e.Key == Key.F5 && control)
+        {
+            RefreshTree(this, e);
+        }
+        else if (e.Key == Key.F5)
+        {
+            RefreshList(this, e);
+        }
+        else if (e.Key == Key.F11)
+        {
+            TreeMenu.IsChecked = !TreeMenu.IsChecked;
+            ToggleTree(TreeMenu, e);
+        }
+        else if (e.Key == Key.F8)
+        {
+            ZoomList(this, e);
+        }
+        else if (control && e.Key == Key.R)
+        {
+            RenameFiles(this, e);
+        }
+        else if (control && e.Key == Key.Z)
+        {
+            UndoRename(this, e);
+        }
+        else if (control && e.Key == Key.B)
+        {
+            SaveUndoScript(this, e);
+        }
+        else if (control && e.Key == Key.T)
+        {
+            ResetCriteria(this, e);
+        }
+        else if (control && e.Key == Key.J)
+        {
+            JumpToName(this, e);
+        }
+        else if (control && e.Key == Key.I)
+        {
+            InvertSelection(this, e);
+        }
+        else if (control && e.Key == Key.D)
+        {
+            ClearSelection(this, e);
+        }
+        else if (control && e.Key == Key.W)
+        {
+            PictureMenu.IsChecked = _picture is not { IsVisible: true };
+            TogglePicture(PictureMenu, e);
+        }
+        else if (control && e.Key == Key.L)
+        {
+            LogMenu.IsChecked = !LogMenu.IsChecked;
+            ToggleLog(LogMenu, e);
+        }
+        else if (control && e.Key == Key.F3)
+        {
+            EditAttributes(this, e);
+        }
+        else if (control && e.Key == Key.F4)
+        {
+            EditTimestamps(this, e);
+        }
+        else if (control && e.Key == Key.F6)
+        {
+            EditTranslations(this, e);
+        }
+        else
+        {
+            return;
+        }
+
+        e.Handled = true;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        var display = _settings.Display;
+        if (!double.IsNaN(display.WindowLeft) && !double.IsNaN(display.WindowTop))
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = display.WindowLeft;
+            Top = display.WindowTop;
+        }
+
+        Width = Math.Max(MinWidth, display.WindowWidth);
+        Height = Math.Max(MinHeight, display.WindowHeight);
+        if (display.WindowMaximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+
+        Topmost = display.AlwaysOnTop;
+        if (File.Exists(display.RenamePairsPath))
+        {
+            _pairs = RenamePairs.Parse(File.ReadAllText(display.RenamePairsPath)).ToList();
+        }
+
+        SyncMenus();
+        ApplyChrome();
+        BuildTree();
+        _ready = true;
+        var start = _startupFolder;
+        if (string.IsNullOrWhiteSpace(start) || !Directory.Exists(start))
+        {
+            start = Directory.Exists(display.LastFolder)
+                ? display.LastFolder
+                : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        }
+
+        if (!Directory.Exists(start))
+        {
+            start = UserSettings.ExeDirectory;
+        }
+
+        OpenFolder(start);
+        if (display.ShowTipsOnStartup && HelpTopics.Tips.Count > 0)
+        {
+            var tips = new TipWindow(display.TipIndex, true) { Owner = this };
+            tips.ShowDialog();
+            display.TipIndex = (tips.Index + 1) % HelpTopics.Tips.Count;
+            display.ShowTipsOnStartup = tips.ShowOnStartup;
+            TipsMenu.IsChecked = display.ShowTipsOnStartup;
+        }
+
+        if (display.ShowPictureViewer)
+        {
+            PictureMenu.IsChecked = true;
+            TogglePicture(PictureMenu, new RoutedEventArgs());
+        }
+    }
+
+    private void OnCriteriaChanged()
+    {
+        if (!_ready)
+        {
+            return;
+        }
+
+        SyncMenus();
+        if (ScanKey() != _scanKey)
+        {
+            StartScan();
+            return;
+        }
+
+        if (FilterKey() != _filterKey)
+        {
+            ApplyFilter();
+            return;
+        }
+
+        SchedulePreview();
+    }
+
+    private void OpenFolder(string path)
+    {
+        if (!Directory.Exists(path))
+        {
+            StatusText.Text = "That folder is not available.";
+            return;
+        }
+
+        path = Path.GetFullPath(path);
+        FolderPath.Text = path;
+        if (string.Equals(path, _folder, StringComparison.OrdinalIgnoreCase) && _scanKey == ScanKey() && _catalog.Count > 0)
+        {
+            return;
+        }
+
+        _folder = path;
+        _settings.Display.LastFolder = path;
+        StartScan();
+    }
+
+    private async void StartScan()
+    {
+        if (!Directory.Exists(_folder))
+        {
+            StatusText.Text = "That folder is not available.";
+            return;
+        }
+
+        _scanCts?.Cancel();
+        _scanCts = new CancellationTokenSource();
+        var token = _scanCts.Token;
+        var generation = ++_scanGeneration;
+        var criteria = _settings.Criteria;
+        var subfolders = criteria.SelectionEnabled && criteria.IncludeSubfolders;
+        var hidden = criteria.SelectionEnabled && criteria.IncludeHidden;
+        var exif = _settings.Display.ExtractExif;
+        var id3 = _settings.Display.ExtractId3;
+        var folder = _folder;
+        _scanKey = ScanKey();
+        StatusText.Text = "Reading " + folder + "...";
+        RenameButton.IsEnabled = false;
+        try
+        {
+            var entries = await Task.Run(() => FileCatalog.List(folder, subfolders, hidden, exif, id3, token), token).ConfigureAwait(true);
+            if (generation != _scanGeneration)
+            {
+                return;
+            }
+
+            _catalog = entries.ToList();
+            ApplyFilter();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            StatusText.Text = ex.Message;
+        }
+    }
+
+    private void ApplyFilter()
+    {
+        _filterKey = FilterKey();
+        var selected = SelectedPaths();
+        _suspend = true;
+        _rows.Clear();
+        foreach (var entry in _catalog)
+        {
+            if (SelectionFilter.Allows(entry, _settings.Criteria))
+            {
+                _rows.Add(new FileRow(entry, _folder, _settings.Display.FileSizeDisplay));
+            }
+        }
+
+        FileList.SelectedItems.Clear();
+        if (_settings.Display.AutoSelectEntries)
+        {
+            FileList.SelectAll();
+        }
+        else
+        {
+            foreach (var row in _rows)
+            {
+                if (selected.Contains(row.Entry.FullPath))
+                {
+                    FileList.SelectedItems.Add(row);
+                }
+            }
+        }
+
+        _suspend = false;
+        SchedulePreview();
+    }
+
+    private void SchedulePreview()
+    {
+        _previewTimer.Stop();
+        _previewTimer.Start();
+    }
+
+    private async void RebuildPreview()
+    {
+        var generation = ++_previewGeneration;
+        if (!await ApplyPlan(generation).ConfigureAwait(true) || generation != _previewGeneration)
+        {
+            return;
+        }
+
+        if (!_manualOrder && (_settings.Display.SortColumn >= 0 || _settings.Display.GroupAffectedFiles))
+        {
+            var before = string.Join("\n", _rows.Select(row => row.Entry.FullPath));
+            SortRows();
+            var after = string.Join("\n", _rows.Select(row => row.Entry.FullPath));
+            if (!string.Equals(before, after, StringComparison.Ordinal))
+            {
+                await ApplyPlan(generation).ConfigureAwait(true);
+            }
+        }
+
+        UpdateStatus();
+    }
+
+    private async Task<bool> ApplyPlan(int generation)
+    {
+        var entries = _rows.Select(row => row.Entry).ToList();
+        var selectedSet = new HashSet<FileRow>(FileList.SelectedItems.Cast<FileRow>());
+        var selected = _rows.Select(row => selectedSet.Contains(row)).ToList();
+        var criteria = _settings.Criteria.Clone();
+        var pairs = _pairs.ToList();
+        var root = _folder;
+        var changed = BrushOf(_settings.Display.ColourNewNameOk);
+        var invalid = BrushOf(_settings.Display.ColourNewNameInvalid);
+        var next = criteria.NumberStart;
+        IReadOnlyList<RenamePreview> plan;
+        try
+        {
+            plan = await Task.Run(() =>
+            {
+                var built = RenameEngine.Build(entries, selected, criteria, root, pairs, out var localNext);
+                next = localNext;
+                return built;
+            }).ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            StatusText.Text = ex.Message;
+            return false;
+        }
+
+        if (generation != _previewGeneration || plan.Count != _rows.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < plan.Count; i++)
+        {
+            if (!ReferenceEquals(_rows[i].Entry, plan[i].Entry))
+            {
+                return false;
+            }
+
+            _rows[i].ApplyPreview(plan[i], changed, invalid);
+        }
+
+        _nextNumber = next;
+        return true;
+    }
+
+    private void UpdateStatus()
+    {
+        var selected = new HashSet<FileRow>(FileList.SelectedItems.Cast<FileRow>());
+        var invalid = _rows.Count(row => row.Status == RenameStatus.Invalid);
+        var ready = _rows.Count(row => selected.Contains(row) && row.CanRename);
+        StatusText.Text = selected.Count.ToString(CultureInfo.InvariantCulture)
+            + " selected, "
+            + _rows.Count.ToString(CultureInfo.InvariantCulture)
+            + " shown, "
+            + invalid.ToString(CultureInfo.InvariantCulture)
+            + " invalid, "
+            + ready.ToString(CultureInfo.InvariantCulture)
+            + " ready";
+        if (_pairs.Count > 0)
+        {
+            StatusText.Text += ", " + _pairs.Count.ToString(CultureInfo.InvariantCulture) + " pairs";
+        }
+
+        RenameButton.IsEnabled = ready > 0;
+    }
+
+    private void RenameFiles(object sender, RoutedEventArgs e)
+    {
+        _previewTimer.Stop();
+        var selectedSet = new HashSet<FileRow>(FileList.SelectedItems.Cast<FileRow>());
+        var entries = _rows.Select(row => row.Entry).ToList();
+        var selected = _rows.Select(row => selectedSet.Contains(row)).ToList();
+        var plan = RenameEngine.Build(entries, selected, _settings.Criteria, _folder, _pairs, out var next);
+        var changed = BrushOf(_settings.Display.ColourNewNameOk);
+        var invalidBrush = BrushOf(_settings.Display.ColourNewNameInvalid);
+        for (var i = 0; i < plan.Count && i < _rows.Count; i++)
+        {
+            _rows[i].ApplyPreview(plan[i], changed, invalidBrush);
+        }
+
+        var ready = plan.Where(item => item.Selected && item.Status != RenameStatus.Invalid && item.WillChange).ToList();
+        var invalid = plan.Count(item => item.Selected && item.Status == RenameStatus.Invalid);
+        if (ready.Count == 0)
+        {
+            MessageBox.Show(this, "Nothing selected will change.", "Rename", MessageBoxButton.OK, MessageBoxImage.Information);
+            UpdateStatus();
+            return;
+        }
+
+        var detail = "Rename " + ready.Count.ToString(CultureInfo.InvariantCulture) + " item" + (ready.Count == 1 ? "" : "s") + "?";
+        if (invalid > 0)
+        {
+            detail += " " + invalid.ToString(CultureInfo.InvariantCulture) + " invalid name" + (invalid == 1 ? "" : "s") + " will be skipped.";
+        }
+
+        detail += " The last batch can be undone.";
+        if (_settings.Display.ShowConfirmation || _settings.Display.ShowWarning)
+        {
+            var buttons = _settings.Display.ShowConfirmation ? MessageBoxButton.YesNo : MessageBoxButton.OKCancel;
+            if (MessageBox.Show(this, detail, "Rename", buttons, MessageBoxImage.Warning) is not (MessageBoxResult.Yes or MessageBoxResult.OK))
+            {
+                return;
+            }
+        }
+
+        var result = RenameApply.Execute(
+            plan,
+            _settings.Criteria.CopyNotMove,
+            _settings.Criteria.OverwriteTargets,
+            _settings.Display.LogActivity,
+            UserSettings.LogPath,
+            UserSettings.UndoBackupDirectory);
+        if (result.Renamed > 0)
+        {
+            _undo = result.Steps;
+            if (_settings.Criteria.RetainAutonumber)
+            {
+                _settings.Criteria.NumberStart = next;
+                _panel.Refresh();
+            }
+        }
+
+        var summary = "Renamed " + result.Renamed.ToString(CultureInfo.InvariantCulture)
+            + ", skipped " + result.Skipped.ToString(CultureInfo.InvariantCulture)
+            + ", failed " + result.Failed.ToString(CultureInfo.InvariantCulture) + ".";
+        if (result.Errors.Count > 0)
+        {
+            summary += Environment.NewLine + Environment.NewLine + string.Join(Environment.NewLine, result.Errors.Take(8));
+            MessageBox.Show(this, summary, "Rename", MessageBoxButton.OK, result.Failed > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+        }
+
+        StatusText.Text = summary.Replace(Environment.NewLine, " ");
+        _settings.Save(UserSettings.SettingsPath);
+        StartScan();
+    }
+
+    private void UndoRename(object sender, RoutedEventArgs e)
+    {
+        if (_undo.Count == 0)
+        {
+            MessageBox.Show(this, "There is no rename to undo in this session.", "Undo", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var result = RenameApply.Undo(_undo);
+        _undo = [];
+        var summary = "Restored " + result.Renamed.ToString(CultureInfo.InvariantCulture) + ", failed " + result.Failed.ToString(CultureInfo.InvariantCulture) + ".";
+        if (result.Errors.Count > 0)
+        {
+            MessageBox.Show(this, summary + Environment.NewLine + string.Join(Environment.NewLine, result.Errors.Take(8)), "Undo");
+        }
+
+        StatusText.Text = summary;
+        StartScan();
+    }
+
+    private void SaveUndoScript(object sender, RoutedEventArgs e)
+    {
+        if (_undo.Count == 0)
+        {
+            MessageBox.Show(this, "Rename something first. The script is written from the last batch.", "Undo script");
+            return;
+        }
+
+        var dialog = new SaveFileDialog
+        {
+            Filter = "Command script (*.cmd)|*.cmd",
+            FileName = "UndoRename.cmd",
+            InitialDirectory = UserSettings.ExeDirectory,
+        };
+        if (dialog.ShowDialog(this) == true)
+        {
+            File.WriteAllText(dialog.FileName, RenameApply.BuildBatch(_undo));
+            StatusText.Text = "Saved " + dialog.FileName;
+        }
+    }
+
+    private void BrowseFolder(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog { Title = "Open a folder", InitialDirectory = Directory.Exists(_folder) ? _folder : "" };
+        if (dialog.ShowDialog(this) == true)
+        {
+            OpenFolder(dialog.FolderName);
+        }
+    }
+
+    private void RefreshList(object sender, RoutedEventArgs e) => StartScan();
+
+    private void RefreshTree(object sender, RoutedEventArgs e)
+    {
+        BuildTree();
+        StartScan();
+    }
+
+    private void FolderPathKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            OpenFolder(FolderPath.Text.Trim());
+            e.Handled = true;
+        }
+    }
+
+    private void FolderPathLostFocus(object sender, RoutedEventArgs e)
+    {
+        var path = FolderPath.Text.Trim();
+        if (!string.Equals(path, _folder, StringComparison.OrdinalIgnoreCase) && Directory.Exists(path))
+        {
+            OpenFolder(path);
+        }
+    }
+
+    private void LoadFavourite(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Filter = "Favourites (*.bru)|*.bru|All files|*.*",
+            InitialDirectory = FavouriteDirectory(),
+        };
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        var fresh = RenameCriteria.CreateDefault();
+        BruDocument.Apply(IniDocument.Read(dialog.FileName), fresh);
+        _settings.Criteria = fresh;
+        _settings.Display.FavouritePath = dialog.FileName;
+        _panel.Bind(fresh);
+    }
+
+    private void SaveFavourite(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_settings.Display.FavouritePath))
+        {
+            SaveFavouriteAs(sender, e);
+            return;
+        }
+
+        WriteFavourite(_settings.Display.FavouritePath);
+        StatusText.Text = "Saved " + _settings.Display.FavouritePath;
+    }
+
+    private void SaveFavouriteAs(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Filter = "Favourites (*.bru)|*.bru",
+            FileName = "Favourite.bru",
+            InitialDirectory = FavouriteDirectory(),
+        };
+        if (dialog.ShowDialog(this) == true)
+        {
+            _settings.Display.FavouritePath = dialog.FileName;
+            WriteFavourite(dialog.FileName);
+            StatusText.Text = "Saved " + dialog.FileName;
+        }
+    }
+
+    private void WriteFavourite(string path)
+    {
+        var location = _settings.Criteria.NewLocation;
+        if (!_settings.Display.StoreFavouritePath)
+        {
+            _settings.Criteria.NewLocation = "";
+        }
+
+        IniDocument.Write(path, BruDocument.Capture(_settings.Criteria));
+        _settings.Criteria.NewLocation = location;
+    }
+
+    private string FavouriteDirectory()
+    {
+        if (File.Exists(_settings.Display.FavouritePath))
+        {
+            return Path.GetDirectoryName(_settings.Display.FavouritePath)!;
+        }
+
+        var samples = Path.Combine(UserSettings.ExeDirectory, "Samples");
+        return Directory.Exists(samples) ? samples : UserSettings.ExeDirectory;
+    }
+
+    private void LoadPairs(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog { Filter = "Text files (*.txt;*.pairs)|*.txt;*.pairs|All files|*.*" };
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        _pairs = RenamePairs.Parse(File.ReadAllText(dialog.FileName)).ToList();
+        _settings.Display.RenamePairsPath = dialog.FileName;
+        SchedulePreview();
+        StatusText.Text = _pairs.Count.ToString(CultureInfo.InvariantCulture) + " rename pairs loaded.";
+    }
+
+    private void ClearPairs(object sender, RoutedEventArgs e)
+    {
+        _pairs = [];
+        _settings.Display.RenamePairsPath = "";
+        SchedulePreview();
+    }
+
+    private void SelectAllRows(object sender, RoutedEventArgs e) => FileList.SelectAll();
+    private void ClearSelection(object sender, RoutedEventArgs e) => FileList.SelectedItems.Clear();
+
+    private void InvertSelection(object sender, RoutedEventArgs e)
+    {
+        var selected = new HashSet<FileRow>(FileList.SelectedItems.Cast<FileRow>());
+        _suspend = true;
+        FileList.SelectedItems.Clear();
+        foreach (var row in _rows)
+        {
+            if (!selected.Contains(row))
+            {
+                FileList.SelectedItems.Add(row);
+            }
+        }
+
+        _suspend = false;
+        SchedulePreview();
+    }
+
+    private void SelectClipboard(object sender, RoutedEventArgs e)
+    {
+        string text;
+        try
+        {
+            text = Clipboard.GetText();
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException)
+        {
+            return;
+        }
+
+        var names = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _suspend = true;
+        FileList.SelectedItems.Clear();
+        foreach (var row in _rows)
+        {
+            if (names.Contains(row.Name) || names.Contains(row.Entry.FullPath))
+            {
+                FileList.SelectedItems.Add(row);
+            }
+        }
+
+        _suspend = false;
+        SchedulePreview();
+    }
+
+    private void JumpToName(object sender, RoutedEventArgs e)
+    {
+        var dialog = new JumpWindow(_jump) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Query.Length == 0)
+        {
+            return;
+        }
+
+        _jump = dialog.Query;
+        var start = Math.Max(0, FileList.SelectedIndex + 1);
+        for (var offset = 0; offset < _rows.Count; offset++)
+        {
+            var index = (start + offset) % _rows.Count;
+            if (_rows[index].Name.Contains(_jump, StringComparison.OrdinalIgnoreCase))
+            {
+                FileList.SelectedItems.Clear();
+                FileList.SelectedItems.Add(_rows[index]);
+                FileList.ScrollIntoView(_rows[index]);
+                return;
+            }
+        }
+
+        StatusText.Text = "No name contains \"" + _jump + "\".";
+    }
+
+    private void RandomSort(object sender, RoutedEventArgs e)
+    {
+        var selected = new HashSet<FileRow>(FileList.SelectedItems.Cast<FileRow>());
+        var list = _rows.ToList();
+        for (var i = list.Count - 1; i > 0; i--)
+        {
+            var swap = Random.Shared.Next(i + 1);
+            (list[i], list[swap]) = (list[swap], list[i]);
+        }
+
+        _manualOrder = true;
+        _settings.Display.SortColumn = -1;
+        ReplaceRows(list, selected);
+        SchedulePreview();
+    }
+
+    private void EditAttributes(object sender, RoutedEventArgs e)
+    {
+        var paths = FileList.SelectedItems.Cast<FileRow>().Select(row => row.Entry.FullPath).ToList();
+        if (paths.Count == 0)
+        {
+            MessageBox.Show(this, "Select one or more items.", "Attributes");
+            return;
+        }
+
+        var dialog = new AttributesWindow { Owner = this };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        var errors = FileAttributeEdit.Apply(paths, dialog.ReadOnlyChoice, dialog.ArchiveChoice, dialog.SystemChoice, dialog.HiddenChoice);
+        if (errors.Count > 0)
+        {
+            MessageBox.Show(this, string.Join(Environment.NewLine, errors.Take(8)), "Attributes");
+        }
+
+        StartScan();
+    }
+
+    private void EditTimestamps(object sender, RoutedEventArgs e)
+    {
+        var entries = FileList.SelectedItems.Cast<FileRow>().Select(row => row.Entry).ToList();
+        if (entries.Count == 0)
+        {
+            MessageBox.Show(this, "Select one or more items.", "Timestamps");
+            return;
+        }
+
+        var dialog = new TimestampsWindow { Owner = this };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        var request = dialog.Build();
+        if (request is null)
+        {
+            return;
+        }
+
+        var errors = FileTimestampEdit.Apply(entries, request);
+        if (errors.Count > 0)
+        {
+            MessageBox.Show(this, string.Join(Environment.NewLine, errors.Take(8)), "Timestamps");
+        }
+
+        StatusText.Text = "Timestamps updated. New-date rules use them until the list is refreshed.";
+        SchedulePreview();
+    }
+
+    private void EditTranslations(object sender, RoutedEventArgs e)
+    {
+        var dialog = new TranslationsWindow(_settings.Criteria.CharacterTranslations) { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            _settings.Criteria.CharacterTranslations = dialog.Translations.Replace("\r\n", "\n", StringComparison.Ordinal);
+            SchedulePreview();
+        }
+    }
+
+    private void ResetCriteria(object sender, RoutedEventArgs e)
+    {
+        _settings.Criteria = RenameCriteria.CreateDefault();
+        _panel.Bind(_settings.Criteria);
+    }
+
+    private void ShowDebug(object sender, RoutedEventArgs e)
+    {
+        var text = string.Join(Environment.NewLine + Environment.NewLine, FileList.SelectedItems.Cast<FileRow>().Select(row => row.Preview?.DebugText ?? row.Name));
+        if (text.Length == 0)
+        {
+            text = "Select a row to see how its new name was built.";
+        }
+
+        new DebugWindow(text) { Owner = this }.Show();
+    }
+
+    private void ShowHelp(object sender, RoutedEventArgs e) => new HelpWindow { Owner = this }.ShowDialog();
+
+    private void ShowTips(object sender, RoutedEventArgs e)
+    {
+        var tips = new TipWindow(_settings.Display.TipIndex, _settings.Display.ShowTipsOnStartup) { Owner = this };
+        tips.ShowDialog();
+        _settings.Display.TipIndex = tips.Index;
+        _settings.Display.ShowTipsOnStartup = tips.ShowOnStartup;
+        TipsMenu.IsChecked = tips.ShowOnStartup;
+    }
+
+    private void ShowAbout(object sender, RoutedEventArgs e) => new AboutWindow { Owner = this }.ShowDialog();
+
+    private void ExitApp(object sender, RoutedEventArgs e) => Close();
+
+    private void ToggleAutoSave(object sender, RoutedEventArgs e) => _settings.Display.AutoSaveFavouriteOnExit = AutoSaveMenu.IsChecked;
+    private void ToggleStorePaths(object sender, RoutedEventArgs e) => _settings.Display.StoreFavouritePath = StorePathsMenu.IsChecked;
+    private void ToggleIcons(object sender, RoutedEventArgs e) { _settings.Display.ShowIcons = IconsMenu.IsChecked; ApplyChrome(); }
+    private void ToggleHighlight(object sender, RoutedEventArgs e) { _settings.Display.HighlightActiveCriteria = HighlightMenu.IsChecked; ApplyChrome(); }
+    private void ToggleWarning(object sender, RoutedEventArgs e) => _settings.Display.ShowWarning = WarningMenu.IsChecked;
+    private void ToggleConfirm(object sender, RoutedEventArgs e) => _settings.Display.ShowConfirmation = ConfirmMenu.IsChecked;
+    private void ToggleGrid(object sender, RoutedEventArgs e) { _settings.Display.ShowGridlines = GridMenu.IsChecked; ApplyChrome(); }
+    private void ToggleGroup(object sender, RoutedEventArgs e) { _settings.Display.GroupAffectedFiles = GroupMenu.IsChecked; _manualOrder = false; SchedulePreview(); }
+    private void ToggleTogether(object sender, RoutedEventArgs e) { _settings.Display.SortFilesAndFoldersTogether = TogetherMenu.IsChecked; _manualOrder = false; SchedulePreview(); }
+    private void ToggleFullRow(object sender, RoutedEventArgs e) => _settings.Display.FullRowSelect = FullRowMenu.IsChecked;
+    private void ToggleAutoSelect(object sender, RoutedEventArgs e) => _settings.Display.AutoSelectEntries = AutoSelectMenu.IsChecked;
+    private void ToggleLogical(object sender, RoutedEventArgs e) { _settings.Display.LogicalSorting = LogicalMenu.IsChecked; SchedulePreview(); }
+    private void ToggleTop(object sender, RoutedEventArgs e) { _settings.Display.AlwaysOnTop = TopMenu.IsChecked; Topmost = TopMenu.IsChecked; }
+    private void ToggleTree(object sender, RoutedEventArgs e) { _settings.Display.ShowTree = TreeMenu.IsChecked; ApplyChrome(); }
+    private void ToggleLog(object sender, RoutedEventArgs e) => _settings.Display.LogActivity = LogMenu.IsChecked;
+    private void ToggleTips(object sender, RoutedEventArgs e) => _settings.Display.ShowTipsOnStartup = TipsMenu.IsChecked;
+    private void ToggleExif(object sender, RoutedEventArgs e) { _settings.Display.ExtractExif = ExifMenu.IsChecked; StartScan(); }
+    private void ToggleId3(object sender, RoutedEventArgs e) { _settings.Display.ExtractId3 = Id3Menu.IsChecked; StartScan(); }
+
+    private void TogglePicture(object sender, RoutedEventArgs e)
+    {
+        _settings.Display.ShowPictureViewer = PictureMenu.IsChecked;
+        if (PictureMenu.IsChecked)
+        {
+            if (_picture is null)
+            {
+                _picture = new PictureWindow();
+                _picture.Closing += (_, args) =>
+                {
+                    if (_closing)
+                    {
+                        return;
+                    }
+
+                    args.Cancel = true;
+                    _picture.Hide();
+                    PictureMenu.IsChecked = false;
+                    _settings.Display.ShowPictureViewer = false;
+                };
+            }
+
+            _picture.Owner = this;
+            if (!_picture.IsVisible)
+            {
+                _picture.Show();
+            }
+
+            UpdatePicture();
+        }
+        else if (_picture is { IsVisible: true })
+        {
+            _picture.Hide();
+        }
+    }
+
+    private void ToggleIgnoreFile(object sender, RoutedEventArgs e) => SetOption(() => _settings.Criteria.IgnoreFileExtensions = IgnoreFileMenu.IsChecked);
+    private void ToggleIgnoreFolder(object sender, RoutedEventArgs e) => SetOption(() => _settings.Criteria.IgnoreFolderExtensions = IgnoreFolderMenu.IsChecked);
+    private void TogglePrevent(object sender, RoutedEventArgs e) => SetOption(() => _settings.Criteria.PreventDuplicates = PreventMenu.IsChecked);
+    private void ToggleOverwrite(object sender, RoutedEventArgs e) => SetOption(() => _settings.Criteria.OverwriteTargets = OverwriteMenu.IsChecked);
+    private void ToggleReverse(object sender, RoutedEventArgs e) => SetOption(() => _settings.Criteria.ReverseOrder = ReverseMenu.IsChecked);
+    private void ToggleRetain(object sender, RoutedEventArgs e) => SetOption(() => _settings.Criteria.RetainAutonumber = RetainMenu.IsChecked);
+    private void ToggleCopy(object sender, RoutedEventArgs e) => SetOption(() => _settings.Criteria.CopyNotMove = CopyMenu.IsChecked);
+
+    private void SetOption(Action apply)
+    {
+        apply();
+        _panel.Refresh();
+        SchedulePreview();
+    }
+
+    private void ChooseSize(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem item)
+        {
+            return;
+        }
+
+        _settings.Display.FileSizeDisplay = (SizeDisplay)int.Parse(item.Tag?.ToString() ?? "4", CultureInfo.InvariantCulture);
+        foreach (var row in _rows)
+        {
+            row.SetPlace(_folder, _settings.Display.FileSizeDisplay);
+        }
+
+        SyncMenus();
+    }
+
+    private void PickOkColour(object sender, RoutedEventArgs e) => PickColour("New name colour", value => _settings.Display.ColourNewNameOk = value, _settings.Display.ColourNewNameOk);
+    private void PickInvalidColour(object sender, RoutedEventArgs e) => PickColour("Invalid name colour", value => _settings.Display.ColourNewNameInvalid = value, _settings.Display.ColourNewNameInvalid);
+
+    private void PickActiveColour(object sender, RoutedEventArgs e)
+    {
+        PickColour("Active group colour", value => _settings.Display.ColourActiveCriteria = value, _settings.Display.ColourActiveCriteria);
+        ApplyChrome();
+    }
+
+    private void PickColour(string title, Action<int> assign, int current)
+    {
+        var dialog = new ColourWindow(title, current) { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            assign(dialog.ColorRef);
+            SchedulePreview();
+        }
+    }
+
+    private void ZoomList(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ZoomWindow(FileList.FontSize) { Owner = this };
+        dialog.ShowDialog();
+        FileList.FontSize = dialog.FontSizeValue;
+    }
+
+    private void OpenLog(object sender, RoutedEventArgs e)
+    {
+        if (!File.Exists(UserSettings.LogPath))
+        {
+            MessageBox.Show(this, "There is no log yet. Turn on Options, Log renames, and rename a file.", "Log");
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo(UserSettings.LogPath) { UseShellExecute = true });
+    }
+
+    private void BuildTree()
+    {
+        _roots.Clear();
+        foreach (var drive in DriveInfo.GetDrives().Where(drive => drive.IsReady))
+        {
+            _roots.Add(new FolderNode(drive.Name.TrimEnd('\\'), drive.RootDirectory.FullName));
+        }
+
+        FolderTree.ItemsSource = _roots;
+    }
+
+    private void TreeExpanded(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is TreeViewItem item && item.DataContext is FolderNode node)
+        {
+            LoadNode(node);
+        }
+    }
+
+    private void FolderSelected(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (_ready && FolderTree.SelectedItem is FolderNode node && !node.IsPlaceholder && node.FullPath.Length > 0)
+        {
+            OpenFolder(node.FullPath);
+        }
+    }
+
+    private static void LoadNode(FolderNode node)
+    {
+        if (node.Loaded || node.IsPlaceholder)
+        {
+            return;
+        }
+
+        node.Loaded = true;
+        node.Children.Clear();
+        List<string> directories;
+        try
+        {
+            directories = Directory.EnumerateDirectories(node.FullPath)
+                .Where(path => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+                .OrderBy(path => Path.GetFileName(path), Comparer<string>.Create((left, right) => NaturalSort.Compare(left, right, true)))
+                .ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        foreach (var directory in directories)
+        {
+            node.Children.Add(new FolderNode(Path.GetFileName(directory), directory));
+        }
+    }
+
+    private void SortByColumn(object sender, RoutedEventArgs e)
+    {
+        var source = e.OriginalSource as DependencyObject;
+        while (source is not null && source is not GridViewColumnHeader)
+        {
+            source = VisualTreeHelper.GetParent(source);
+        }
+
+        if (source is not GridViewColumnHeader header)
+        {
+            return;
+        }
+
+        var title = header.Column?.Header as string ?? header.Content as string;
+        var column = title switch
+        {
+            "Name" => 0,
+            "New name" => 1,
+            "Note" => 2,
+            "Folder" => 3,
+            "Type" => 4,
+            "Size" => 5,
+            "Created" => 6,
+            "Modified" => 7,
+            "Accessed" => 8,
+            "Length" => 9,
+            "Taken" => 10,
+            "Attributes" => 11,
+            "Track" => 12,
+            _ => -2,
+        };
+        if (column < 0)
+        {
+            return;
+        }
+
+        var display = _settings.Display;
+        if (display.SortColumn == column)
+        {
+            if (display.SortDirection > 0)
+            {
+                display.SortDirection = -1;
+            }
+            else
+            {
+                display.SortColumn = -1;
+                display.SortDirection = 1;
+                _manualOrder = true;
+                return;
+            }
+        }
+        else
+        {
+            display.SortColumn = column;
+            display.SortDirection = 1;
+        }
+
+        _manualOrder = false;
+        SchedulePreview();
+    }
+
+    private void SortRows()
+    {
+        var selected = new HashSet<FileRow>(FileList.SelectedItems.Cast<FileRow>());
+        var ordered = _rows.ToList();
+        ordered.Sort(CompareRows);
+        ReplaceRows(ordered, selected);
+    }
+
+    private void ReplaceRows(List<FileRow> ordered, HashSet<FileRow> selected)
+    {
+        _suspend = true;
+        _rows.Clear();
+        foreach (var row in ordered)
+        {
+            _rows.Add(row);
+        }
+
+        FileList.SelectedItems.Clear();
+        foreach (var row in _rows)
+        {
+            if (selected.Contains(row))
+            {
+                FileList.SelectedItems.Add(row);
+            }
+        }
+
+        _suspend = false;
+    }
+
+    private int CompareRows(FileRow left, FileRow right)
+    {
+        var display = _settings.Display;
+        if (display.GroupAffectedFiles)
+        {
+            var group = Rank(left).CompareTo(Rank(right));
+            if (group != 0)
+            {
+                return group;
+            }
+        }
+
+        if (!display.SortFilesAndFoldersTogether)
+        {
+            var kind = left.Entry.IsDirectory.CompareTo(right.Entry.IsDirectory);
+            if (kind != 0)
+            {
+                return -kind;
+            }
+        }
+
+        var column = ColumnCompare(left, right, display.SortColumn);
+        return display.SortDirection < 0 ? -column : column;
+    }
+
+    private int ColumnCompare(FileRow left, FileRow right, int column)
+    {
+        var logical = _settings.Display.LogicalSorting;
+        return column switch
+        {
+            0 => NaturalSort.Compare(left.Name, right.Name, logical),
+            1 => NaturalSort.Compare(left.NewName, right.NewName, logical),
+            2 => NaturalSort.Compare(left.Note, right.Note, logical),
+            3 => NaturalSort.Compare(left.SubDir, right.SubDir, logical),
+            4 => NaturalSort.Compare(left.Type, right.Type, logical),
+            5 => left.Entry.Size.CompareTo(right.Entry.Size),
+            6 => left.Entry.Created.CompareTo(right.Entry.Created),
+            7 => left.Entry.Modified.CompareTo(right.Entry.Modified),
+            8 => left.Entry.Accessed.CompareTo(right.Entry.Accessed),
+            9 => left.NewName.Length.CompareTo(right.NewName.Length),
+            10 => (left.Entry.TakenOriginal ?? DateTime.MinValue).CompareTo(right.Entry.TakenOriginal ?? DateTime.MinValue),
+            11 => NaturalSort.Compare(left.Attributes, right.Attributes, logical),
+            12 => NaturalSort.Compare(left.Track, right.Track, logical),
+            _ => 0,
+        };
+    }
+
+    private static int Rank(FileRow row) => row.Status == RenameStatus.Unchanged ? 1 : 0;
+
+    private void FilePress(object sender, MouseButtonEventArgs e)
+    {
+        _press = e.GetPosition(null);
+        _dragRow = RowFrom(e.OriginalSource as DependencyObject);
+    }
+
+    private void FileDrag(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || _dragRow is null)
+        {
+            return;
+        }
+
+        var point = e.GetPosition(null);
+        if (Math.Abs(point.X - _press.X) < 8 && Math.Abs(point.Y - _press.Y) < 8)
+        {
+            return;
+        }
+
+        DragDrop.DoDragDrop(FileList, _dragRow, DragDropEffects.Move);
+        _dragRow = null;
+    }
+
+    private void FileDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(typeof(FileRow)) ? DragDropEffects.Move : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void FileDropped(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(typeof(FileRow)) is not FileRow source)
+        {
+            return;
+        }
+
+        var target = RowFrom(e.OriginalSource as DependencyObject);
+        var oldIndex = _rows.IndexOf(source);
+        var newIndex = target is null ? _rows.Count - 1 : _rows.IndexOf(target);
+        if (oldIndex < 0 || newIndex < 0 || oldIndex == newIndex)
+        {
+            return;
+        }
+
+        _rows.Move(oldIndex, newIndex);
+        _manualOrder = true;
+        _settings.Display.SortColumn = -1;
+        SchedulePreview();
+        e.Handled = true;
+    }
+
+    private FileRow? RowFrom(DependencyObject? source)
+    {
+        while (source is not null && source is not ListViewItem)
+        {
+            source = VisualTreeHelper.GetParent(source);
+        }
+
+        return source is ListViewItem item ? item.DataContext as FileRow : null;
+    }
+
+    private void SyncMenus()
+    {
+        var display = _settings.Display;
+        var criteria = _settings.Criteria;
+        AutoSaveMenu.IsChecked = display.AutoSaveFavouriteOnExit;
+        StorePathsMenu.IsChecked = display.StoreFavouritePath;
+        IconsMenu.IsChecked = display.ShowIcons;
+        HighlightMenu.IsChecked = display.HighlightActiveCriteria;
+        WarningMenu.IsChecked = display.ShowWarning;
+        ConfirmMenu.IsChecked = display.ShowConfirmation;
+        GridMenu.IsChecked = display.ShowGridlines;
+        PictureMenu.IsChecked = display.ShowPictureViewer;
+        GroupMenu.IsChecked = display.GroupAffectedFiles;
+        TogetherMenu.IsChecked = display.SortFilesAndFoldersTogether;
+        FullRowMenu.IsChecked = display.FullRowSelect;
+        AutoSelectMenu.IsChecked = display.AutoSelectEntries;
+        LogicalMenu.IsChecked = display.LogicalSorting;
+        TopMenu.IsChecked = display.AlwaysOnTop;
+        TreeMenu.IsChecked = display.ShowTree;
+        LogMenu.IsChecked = display.LogActivity;
+        ExifMenu.IsChecked = display.ExtractExif;
+        Id3Menu.IsChecked = display.ExtractId3;
+        TipsMenu.IsChecked = display.ShowTipsOnStartup;
+        IgnoreFileMenu.IsChecked = criteria.IgnoreFileExtensions;
+        IgnoreFolderMenu.IsChecked = criteria.IgnoreFolderExtensions;
+        PreventMenu.IsChecked = criteria.PreventDuplicates;
+        OverwriteMenu.IsChecked = criteria.OverwriteTargets;
+        ReverseMenu.IsChecked = criteria.ReverseOrder;
+        RetainMenu.IsChecked = criteria.RetainAutonumber;
+        CopyMenu.IsChecked = criteria.CopyNotMove;
+        var size = ((int)display.FileSizeDisplay).ToString(CultureInfo.InvariantCulture);
+        foreach (var item in AllItems(MainMenu))
+        {
+            if (item.Tag?.ToString() == size)
+            {
+                item.IsChecked = true;
+            }
+            else if (item.Tag is string tag && tag.Length == 1 && char.IsDigit(tag[0]))
+            {
+                item.IsChecked = false;
+            }
+        }
+    }
+
+    private void ApplyChrome()
+    {
+        if (FileList.View is GridView view && view.Columns.Count > 0)
+        {
+            view.Columns[0].Width = _settings.Display.ShowIcons ? 48 : 0;
+        }
+
+        TreeColumn.Width = _settings.Display.ShowTree ? new GridLength(240) : new GridLength(0);
+        TreeSplitter.Visibility = _settings.Display.ShowTree ? Visibility.Visible : Visibility.Collapsed;
+        var style = new Style(typeof(ListViewItem));
+        style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty, new SolidColorBrush(Color.FromRgb(220, 224, 228))));
+        style.Setters.Add(new Setter(Control.BorderThicknessProperty, _settings.Display.ShowGridlines ? new Thickness(0, 0, 0, 1) : new Thickness(0)));
+        style.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding("Note")));
+        FileList.ItemContainerStyle = style;
+        _panel.ApplyDisplay(_settings.Display.HighlightActiveCriteria, _settings.Display.ColourActiveCriteria);
+        Topmost = _settings.Display.AlwaysOnTop;
+    }
+
+    private void UpdatePicture()
+    {
+        if (_picture is not { IsVisible: true })
+        {
+            return;
+        }
+
+        var row = FileList.SelectedItems.Cast<FileRow>().LastOrDefault();
+        _picture.ShowFile(row?.Entry.IsDirectory == true ? null : row?.Entry.FullPath);
+    }
+
+    private string ScanKey()
+    {
+        var criteria = _settings.Criteria;
+        return string.Join('\n', _folder, criteria.SelectionEnabled && criteria.IncludeSubfolders, criteria.SelectionEnabled && criteria.IncludeHidden, _settings.Display.ExtractExif, _settings.Display.ExtractId3);
+    }
+
+    private string FilterKey()
+    {
+        var criteria = _settings.Criteria;
+        return string.Join('\n', criteria.SelectionEnabled, criteria.Filter, criteria.FilterMatchCase, criteria.IncludeFolders, criteria.IncludeFiles, criteria.IncludeHidden, criteria.NameLengthMin, criteria.NameLengthMax, criteria.PathLengthMin, criteria.PathLengthMax);
+    }
+
+    private HashSet<string> SelectedPaths() =>
+        FileList.SelectedItems.Cast<FileRow>().Select(row => row.Entry.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static IEnumerable<MenuItem> AllItems(ItemsControl menu)
+    {
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            yield return item;
+            foreach (var child in AllItems(item))
+            {
+                yield return child;
+            }
+        }
+    }
+
+    private static SolidColorBrush BrushOf(int colorRef)
+    {
+        var brush = new SolidColorBrush(DialogChrome.FromColorRef(colorRef));
+        brush.Freeze();
+        return brush;
+    }
+}

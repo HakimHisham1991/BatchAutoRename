@@ -1,0 +1,165 @@
+﻿<Window x:Class="BatchAutoRename.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="BatchAutoRename"
+        Height="820"
+        Width="1180"
+        MinHeight="640"
+        MinWidth="960"
+        Icon="pack://application:,,,/BatchAutoRename.ico"
+        Background="#F3F5F7"
+        FontFamily="Segoe UI"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <DockPanel>
+        <Menu x:Name="MainMenu" DockPanel.Dock="Top">
+            <MenuItem Header="_File">
+                <MenuItem Header="_Open folder..." Click="BrowseFolder"/>
+                <MenuItem Header="_Refresh" InputGestureText="F5" Click="RefreshList"/>
+                <MenuItem Header="Refresh _tree" InputGestureText="Ctrl+F5" Click="RefreshTree"/>
+                <Separator/>
+                <MenuItem Header="_Load favourite..." Click="LoadFavourite"/>
+                <MenuItem Header="_Save favourite" Click="SaveFavourite"/>
+                <MenuItem Header="Save favourite _as..." Click="SaveFavouriteAs"/>
+                <MenuItem x:Name="AutoSaveMenu" Header="Auto-save favourite on exit" IsCheckable="True" Click="ToggleAutoSave"/>
+                <MenuItem x:Name="StorePathsMenu" Header="Store new location in favourites" IsCheckable="True" Click="ToggleStorePaths"/>
+                <Separator/>
+                <MenuItem Header="Load rename _pairs..." Click="LoadPairs"/>
+                <MenuItem Header="Clear rename pairs" Click="ClearPairs"/>
+                <MenuItem Header="Save _undo script..." InputGestureText="Ctrl+B" Click="SaveUndoScript"/>
+                <Separator/>
+                <MenuItem Header="E_xit" Click="ExitApp"/>
+            </MenuItem>
+            <MenuItem Header="_Actions">
+                <MenuItem Header="_Rename" InputGestureText="Ctrl+R" Click="RenameFiles"/>
+                <MenuItem Header="_Undo last rename" InputGestureText="Ctrl+Z" Click="UndoRename"/>
+                <Separator/>
+                <MenuItem Header="Select _all" InputGestureText="Ctrl+A" Click="SelectAllRows"/>
+                <MenuItem Header="_Deselect" InputGestureText="Ctrl+D" Click="ClearSelection"/>
+                <MenuItem Header="_Invert selection" InputGestureText="Ctrl+I" Click="InvertSelection"/>
+                <MenuItem Header="Select names from _clipboard" Click="SelectClipboard"/>
+                <MenuItem Header="_Jump..." InputGestureText="Ctrl+J" Click="JumpToName"/>
+                <MenuItem Header="Rando_m sort" Click="RandomSort"/>
+                <Separator/>
+                <MenuItem Header="Change _attributes..." InputGestureText="Ctrl+F3" Click="EditAttributes"/>
+                <MenuItem Header="Change _timestamps..." InputGestureText="Ctrl+F4" Click="EditTimestamps"/>
+                <MenuItem Header="Character _translations..." InputGestureText="Ctrl+F6" Click="EditTranslations"/>
+                <MenuItem Header="Reset _criteria" InputGestureText="Ctrl+T" Click="ResetCriteria"/>
+                <MenuItem Header="Name _generation details" Click="ShowDebug"/>
+            </MenuItem>
+            <MenuItem Header="_Options">
+                <MenuItem x:Name="IconsMenu" Header="Show icons" IsCheckable="True" Click="ToggleIcons"/>
+                <MenuItem x:Name="HighlightMenu" Header="Highlight active criteria" IsCheckable="True" Click="ToggleHighlight"/>
+                <MenuItem x:Name="WarningMenu" Header="Show a warning before rename" IsCheckable="True" Click="ToggleWarning"/>
+                <MenuItem x:Name="ConfirmMenu" Header="Ask for confirmation" IsCheckable="True" Click="ToggleConfirm"/>
+                <MenuItem x:Name="GridMenu" Header="Grid lines" IsCheckable="True" Click="ToggleGrid"/>
+                <MenuItem x:Name="PictureMenu" Header="Picture viewer" IsCheckable="True" InputGestureText="Ctrl+W" Click="TogglePicture"/>
+                <MenuItem x:Name="GroupMenu" Header="Group names that change" IsCheckable="True" Click="ToggleGroup"/>
+                <MenuItem x:Name="TogetherMenu" Header="Sort files and folders together" IsCheckable="True" Click="ToggleTogether"/>
+                <MenuItem x:Name="FullRowMenu" Header="Full row select" IsCheckable="True" Click="ToggleFullRow"/>
+                <MenuItem x:Name="AutoSelectMenu" Header="Select every row after a refresh" IsCheckable="True" Click="ToggleAutoSelect"/>
+                <MenuItem x:Name="LogicalMenu" Header="Logical sorting" IsCheckable="True" Click="ToggleLogical"/>
+                <MenuItem x:Name="TopMenu" Header="Always on top" IsCheckable="True" Click="ToggleTop"/>
+                <MenuItem x:Name="TreeMenu" Header="Show folder tree" IsCheckable="True" InputGestureText="F11" Click="ToggleTree"/>
+                <MenuItem x:Name="LogMenu" Header="Log renames" IsCheckable="True" InputGestureText="Ctrl+L" Click="ToggleLog"/>
+                <MenuItem Header="Open log" Click="OpenLog"/>
+                <MenuItem x:Name="ExifMenu" Header="Read Exif dates" IsCheckable="True" Click="ToggleExif"/>
+                <MenuItem x:Name="Id3Menu" Header="Read ID3 tags" IsCheckable="True" Click="ToggleId3"/>
+                <MenuItem x:Name="TipsMenu" Header="Show tips at startup" IsCheckable="True" Click="ToggleTips"/>
+                <Separator/>
+                <MenuItem x:Name="IgnoreFileMenu" Header="Ignore file extensions" IsCheckable="True" Click="ToggleIgnoreFile"/>
+                <MenuItem x:Name="IgnoreFolderMenu" Header="Ignore folder extensions" IsCheckable="True" Click="ToggleIgnoreFolder"/>
+                <MenuItem x:Name="PreventMenu" Header="Prevent duplicates" IsCheckable="True" Click="TogglePrevent"/>
+                <MenuItem x:Name="OverwriteMenu" Header="Overwrite existing files" IsCheckable="True" Click="ToggleOverwrite"/>
+                <MenuItem x:Name="ReverseMenu" Header="Reverse numbering order" IsCheckable="True" Click="ToggleReverse"/>
+                <MenuItem x:Name="RetainMenu" Header="Retain the next number" IsCheckable="True" Click="ToggleRetain"/>
+                <MenuItem x:Name="CopyMenu" Header="Copy instead of move" IsCheckable="True" Click="ToggleCopy"/>
+                <Separator/>
+                <MenuItem Header="File size">
+                    <MenuItem Header="Bytes" Tag="0" IsCheckable="True" Click="ChooseSize"/>
+                    <MenuItem Header="Kilobytes" Tag="1" IsCheckable="True" Click="ChooseSize"/>
+                    <MenuItem Header="Megabytes" Tag="2" IsCheckable="True" Click="ChooseSize"/>
+                    <MenuItem Header="Gigabytes" Tag="3" IsCheckable="True" Click="ChooseSize"/>
+                    <MenuItem Header="Mixed" Tag="4" IsCheckable="True" Click="ChooseSize"/>
+                </MenuItem>
+                <MenuItem Header="Colours">
+                    <MenuItem Header="New name" Click="PickOkColour"/>
+                    <MenuItem Header="Invalid name" Click="PickInvalidColour"/>
+                    <MenuItem Header="Active group" Click="PickActiveColour"/>
+                </MenuItem>
+                <MenuItem Header="_Zoom list..." InputGestureText="F8" Click="ZoomList"/>
+            </MenuItem>
+            <MenuItem Header="_Help">
+                <MenuItem Header="_Help" Click="ShowHelp"/>
+                <MenuItem Header="_Tips" Click="ShowTips"/>
+                <MenuItem Header="_About" Click="ShowAbout"/>
+            </MenuItem>
+        </Menu>
+        <StatusBar DockPanel.Dock="Bottom">
+            <StatusBarItem>
+                <TextBlock x:Name="StatusText" Text="Open a folder to begin."/>
+            </StatusBarItem>
+        </StatusBar>
+        <Border DockPanel.Dock="Top" Background="White" BorderBrush="#D5DADF" BorderThickness="0,0,0,1" Padding="8,6">
+            <DockPanel>
+                <Button x:Name="RenameButton" DockPanel.Dock="Right" Content="Rename" MinWidth="96" Margin="8,0,0,0" Padding="12,4" Click="RenameFiles" Background="#124A6E" Foreground="White" FontWeight="SemiBold"/>
+                <Button DockPanel.Dock="Right" Content="Undo" MinWidth="72" Margin="8,0,0,0" Padding="10,4" Click="UndoRename"/>
+                <Button DockPanel.Dock="Right" Content="Refresh" MinWidth="72" Margin="8,0,0,0" Padding="10,4" Click="RefreshList"/>
+                <Button DockPanel.Dock="Right" Content="Browse..." MinWidth="72" Margin="8,0,0,0" Padding="10,4" Click="BrowseFolder"/>
+                <TextBox x:Name="FolderPath" MinHeight="26" VerticalContentAlignment="Center" KeyDown="FolderPathKeyDown" LostFocus="FolderPathLostFocus"/>
+            </DockPanel>
+        </Border>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="TreeColumn" Width="240"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TreeView x:Name="FolderTree" Margin="8,8,0,8" SelectedItemChanged="FolderSelected">
+                <TreeView.ItemTemplate>
+                    <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                        <TextBlock Text="{Binding Name}"/>
+                    </HierarchicalDataTemplate>
+                </TreeView.ItemTemplate>
+            </TreeView>
+            <GridSplitter x:Name="TreeSplitter" Grid.Column="1" Width="6" HorizontalAlignment="Center" VerticalAlignment="Stretch"/>
+            <DockPanel Grid.Column="2" Margin="0,8,8,8">
+                <ContentControl x:Name="CriteriaHost" DockPanel.Dock="Top"/>
+                <ListView x:Name="FileList" Margin="0,8,0,0" SelectionMode="Extended"
+                          AllowDrop="True" Drop="FileDropped" DragOver="FileDragOver"
+                          PreviewMouseLeftButtonDown="FilePress" MouseMove="FileDrag">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="ToolTip" Value="{Binding Note}"/>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.View>
+                        <GridView>
+                            <GridViewColumn Header="" DisplayMemberBinding="{Binding Glyph}" Width="48"/>
+                            <GridViewColumn Header="Name" DisplayMemberBinding="{Binding Name}" Width="180"/>
+                            <GridViewColumn Header="New name" Width="220">
+                                <GridViewColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding NewName}" Foreground="{Binding NameBrush}"/>
+                                    </DataTemplate>
+                                </GridViewColumn.CellTemplate>
+                            </GridViewColumn>
+                            <GridViewColumn Header="Note" DisplayMemberBinding="{Binding Note}" Width="180"/>
+                            <GridViewColumn Header="Folder" DisplayMemberBinding="{Binding SubDir}" Width="140"/>
+                            <GridViewColumn Header="Type" DisplayMemberBinding="{Binding Type}" Width="70"/>
+                            <GridViewColumn Header="Size" DisplayMemberBinding="{Binding Size}" Width="80"/>
+                            <GridViewColumn Header="Created" DisplayMemberBinding="{Binding Created}" Width="140"/>
+                            <GridViewColumn Header="Modified" DisplayMemberBinding="{Binding Modified}" Width="140"/>
+                            <GridViewColumn Header="Accessed" DisplayMemberBinding="{Binding Accessed}" Width="140"/>
+                            <GridViewColumn Header="Length" DisplayMemberBinding="{Binding NewLength}" Width="60"/>
+                            <GridViewColumn Header="Taken" DisplayMemberBinding="{Binding Taken}" Width="140"/>
+                            <GridViewColumn Header="Attributes" DisplayMemberBinding="{Binding Attributes}" Width="80"/>
+                            <GridViewColumn Header="Track" DisplayMemberBinding="{Binding Track}" Width="60"/>
+                        </GridView>
+                    </ListView.View>
+                </ListView>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</Window>

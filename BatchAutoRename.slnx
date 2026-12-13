@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/BatchAutoRename.App/BatchAutoRename.App.csproj" />
+    <Project Path="src/BatchAutoRename.Core/BatchAutoRename.Core.csproj" />
+    <Project Path="src/BatchAutoRename.Tests/BatchAutoRename.Tests.csproj" />
+  </Folder>
+</Solution>
